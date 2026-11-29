@@ -149,4 +149,21 @@ export class Registry {
     body.layers.forEach(validateDescriptor);
     return body;
   }
+  // Digests an index refers to; empty for a single-platform manifest.
+  async children(digest: string): Promise<string[]> {
+    const response = await this.call(`manifests/${digest}`, "GET");
+    if (response.status === 404) return [];
+    if (!response.ok)
+      throw new ActionError(
+        "registry_read_failed",
+        "prune",
+        "Could not read a kept manifest",
+      );
+    const body = (await json(response, "prune")) as {
+      manifests?: { digest?: unknown }[];
+    };
+    return (body.manifests ?? [])
+      .map((m) => m.digest)
+      .filter((d): d is string => typeof d === "string");
+  }
 }

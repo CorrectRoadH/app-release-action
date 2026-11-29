@@ -19016,7 +19016,7 @@ var require_undici = __commonJS({
     var errors = require_errors();
     var util = require_util();
     var { InvalidArgumentError } = errors;
-    var api = require_api();
+    var api2 = require_api();
     var buildConnector = require_connect();
     var MockClient = require_mock_client();
     var MockAgent = require_mock_agent();
@@ -19027,7 +19027,7 @@ var require_undici = __commonJS({
     var DecoratorHandler = require_decorator_handler();
     var RedirectHandler = require_redirect_handler();
     var createRedirectInterceptor = require_redirect_interceptor();
-    Object.assign(Dispatcher.prototype, api);
+    Object.assign(Dispatcher.prototype, api2);
     module2.exports.Dispatcher = Dispatcher;
     module2.exports.Client = Client;
     module2.exports.Pool = Pool;
@@ -19129,11 +19129,11 @@ var require_undici = __commonJS({
     module2.exports.CloseEvent = CloseEvent;
     module2.exports.ErrorEvent = ErrorEvent;
     module2.exports.MessageEvent = MessageEvent;
-    module2.exports.request = makeDispatcher(api.request);
-    module2.exports.stream = makeDispatcher(api.stream);
-    module2.exports.pipeline = makeDispatcher(api.pipeline);
-    module2.exports.connect = makeDispatcher(api.connect);
-    module2.exports.upgrade = makeDispatcher(api.upgrade);
+    module2.exports.request = makeDispatcher(api2.request);
+    module2.exports.stream = makeDispatcher(api2.stream);
+    module2.exports.pipeline = makeDispatcher(api2.pipeline);
+    module2.exports.connect = makeDispatcher(api2.connect);
+    module2.exports.upgrade = makeDispatcher(api2.upgrade);
     module2.exports.MockClient = MockClient;
     module2.exports.MockPool = MockPool;
     module2.exports.MockAgent = MockAgent;
@@ -27351,7 +27351,7 @@ function initialRecord(inputs, env, now) {
   };
 }
 async function metadata(record, token, env, fetcher) {
-  const api = async (path) => {
+  const api2 = async (path) => {
     const response = await request(
       fetcher,
       `https://api.github.com/repos/${record.source.repository}/${path}`,
@@ -27372,19 +27372,19 @@ async function metadata(record, token, env, fetcher) {
       );
     return json(response, "metadata");
   };
-  const run2 = await api(`actions/runs/${record.run.id}`);
+  const run2 = await api2(`actions/runs/${record.run.id}`);
   let committed;
   if (env.GITHUB_EVENT_PATH) {
     const event = JSON.parse(await (0, import_promises.readFile)(env.GITHUB_EVENT_PATH, "utf8"));
     committed = event.head_commit?.timestamp;
   }
   if (!committed) {
-    const commit = await api(`commits/${record.source.revision}`);
+    const commit = await api2(`commits/${record.source.revision}`);
     committed = commit.commit.committer.date;
   }
   let started;
   for (let page = 1; page <= 100; page++) {
-    const jobs = await api(
+    const jobs = await api2(
       `actions/runs/${record.run.id}/attempts/${record.run.attempt}/jobs?per_page=100&page=${page}`
     );
     started = jobs.jobs.find(
@@ -27641,7 +27641,81 @@ var Registry = class {
     body.layers.forEach(validateDescriptor);
     return body;
   }
+  // Digests an index refers to; empty for a single-platform manifest.
+  async children(digest) {
+    const response = await this.call(`manifests/${digest}`, "GET");
+    if (response.status === 404) return [];
+    if (!response.ok)
+      throw new ActionError(
+        "registry_read_failed",
+        "prune",
+        "Could not read a kept manifest"
+      );
+    const body = await json(response, "prune");
+    return (body.manifests ?? []).map((m) => m.digest).filter((d) => typeof d === "string");
+  }
 };
+
+// src/prune.ts
+var keptReleases = 3;
+var api = "https://api.github.com";
+async function github(fetcher, token, path, method = "GET") {
+  return request(
+    fetcher,
+    `${api}/${path}`,
+    {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+      }
+    },
+    "prune"
+  );
+}
+async function packageScope(fetcher, token, owner) {
+  const response = await github(fetcher, token, `users/${encodeURIComponent(owner)}`);
+  if (!response.ok)
+    throw new ActionError("prune_failed", "prune", `Could not read owner ${owner}`);
+  const body = await json(response, "prune");
+  return `${body.type === "Organization" ? "orgs" : "users"}/${encodeURIComponent(owner)}`;
+}
+async function listVersions(fetcher, token, base) {
+  const versions = [];
+  for (let page = 1; ; page++) {
+    const response = await github(fetcher, token, `${base}/versions?per_page=100&page=${page}`);
+    if (!response.ok)
+      throw new ActionError("prune_failed", "prune", `Could not list package versions (${response.status})`);
+    const batch = await json(response, "prune");
+    if (!Array.isArray(batch))
+      throw new ActionError("invalid_response", "prune", "Package versions are not a list");
+    versions.push(...batch);
+    if (batch.length < 100) return versions;
+  }
+}
+async function pruneVersions(image, keep, token, manifests, fetcher) {
+  const match = /^ghcr\.io\/([^/]+)\/(.+)$/.exec(image);
+  if (!match) throw new ActionError("prune_failed", "prune", `Not a GHCR image: ${image}`);
+  const [, owner, name2] = match;
+  const base = `${await packageScope(fetcher, token, owner)}/packages/container/${encodeURIComponent(name2)}`;
+  const versions = (await listVersions(fetcher, token, base)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  const kept = versions.filter((v) => v.metadata?.container?.tags?.length).slice(0, keep);
+  if (kept.length < keep) return 0;
+  const cutoff = Date.parse(kept[kept.length - 1].created_at);
+  const protectedDigests = new Set(kept.map((v) => v.name));
+  for (const version2 of kept)
+    for (const child of await manifests.children(version2.name)) protectedDigests.add(child);
+  let deleted = 0;
+  for (const version2 of versions) {
+    if (protectedDigests.has(version2.name) || Date.parse(version2.created_at) >= cutoff) continue;
+    const response = await github(fetcher, token, `${base}/versions/${version2.id}`, "DELETE");
+    if (response.ok || response.status === 404) deleted++;
+    else
+      throw new ActionError("prune_failed", "prune", `Could not delete package version ${version2.id} (${response.status})`);
+  }
+  return deleted;
+}
 
 // src/client.ts
 var statuses = [
@@ -28120,7 +28194,7 @@ async function execute(inputs, record, token, directory, deps, stage = "release"
     const plan = readPlan(stageInputs.plan, inputs, record);
     collectBuilds(stageInputs.results, plan, inputs, record);
     await connect(inputs, directory, deps);
-    await submit(inputs, record, deps, plan.incremental);
+    await submit(inputs, record, token, deps, plan.incremental);
     return;
   }
   let buildComponents = inputs.components;
@@ -28152,7 +28226,7 @@ async function execute(inputs, record, token, directory, deps, stage = "release"
   }
   await build(inputs, buildComponents, record, token, directory, deps, true);
   record.durations = durations(record.timeline);
-  if (inputs.deploy) await submit(inputs, record, deps, incremental);
+  if (inputs.deploy) await submit(inputs, record, token, deps, incremental);
   else record.result.status = "built";
 }
 function client(deps) {
@@ -28341,7 +28415,7 @@ ${error2.detail}
     deps.state("builder", "");
   }
 }
-async function submit(inputs, record, deps, incremental) {
+async function submit(inputs, record, token, deps, incremental) {
   await deploy(
     record,
     inputs.deployerUrl,
@@ -28358,6 +28432,29 @@ async function submit(inputs, record, deps, incremental) {
     },
     incremental
   );
+  for (const component of record.components) {
+    try {
+      const registry = new Registry(
+        component.image.slice("ghcr.io/".length),
+        record.source.actor,
+        token,
+        deps.fetch
+      );
+      const deleted = await pruneVersions(
+        component.image,
+        keptReleases,
+        token,
+        registry,
+        deps.fetch
+      );
+      if (deleted)
+        deps.log(`Deleted ${deleted} old versions of ${component.image}`);
+    } catch (error2) {
+      deps.log(
+        `::warning::Could not delete old versions of ${component.image}: ${error2 instanceof Error ? error2.message : String(error2)}`
+      );
+    }
+  }
 }
 
 // src/process.ts

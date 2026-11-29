@@ -12,6 +12,7 @@ import { type Run } from "./process.js";
 import { type Fetch, oidc } from "./http.js";
 import { readManifest, cacheStats, classifyLayers } from "./oci.js";
 import { Registry } from "./registry.js";
+import { keptReleases, pruneVersions } from "./prune.js";
 import { deploy, preflight, type IncrementalRelease } from "./client.js";
 import { installRegctl, prepareTailscale } from "./tools.js";
 import { connectTailscale, existingTailscale } from "./tailscale.js";
@@ -64,7 +65,7 @@ export async function execute(
     const plan = readPlan(stageInputs.plan, inputs, record);
     collectBuilds(stageInputs.results, plan, inputs, record);
     await connect(inputs, directory, deps);
-    await submit(inputs, record, deps, plan.incremental);
+    await submit(inputs, record, token, deps, plan.incremental);
     return;
   }
 
@@ -93,7 +94,7 @@ export async function execute(
   }
   await build(inputs, buildComponents, record, token, directory, deps, true);
   record.durations = durations(record.timeline);
-  if (inputs.deploy) await submit(inputs, record, deps, incremental);
+  if (inputs.deploy) await submit(inputs, record, token, deps, incremental);
   else record.result.status = "built";
 }
 
@@ -303,6 +304,7 @@ async function build(
 async function submit(
   inputs: Inputs,
   record: ReleaseRecord,
+  token: string,
   deps: Dependencies,
   incremental: IncrementalRelease | undefined,
 ): Promise<void> {
@@ -322,4 +324,28 @@ async function submit(
     },
     incremental,
   );
+  // deploy() returns only for healthy or noop releases; trim older images now.
+  for (const component of record.components) {
+    try {
+      const registry = new Registry(
+        component.image.slice("ghcr.io/".length),
+        record.source.actor,
+        token,
+        deps.fetch,
+      );
+      const deleted = await pruneVersions(
+        component.image,
+        keptReleases,
+        token,
+        registry,
+        deps.fetch,
+      );
+      if (deleted)
+        deps.log(`Deleted ${deleted} old versions of ${component.image}`);
+    } catch (error) {
+      deps.log(
+        `::warning::Could not delete old versions of ${component.image}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
 }
