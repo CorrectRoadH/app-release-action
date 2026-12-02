@@ -1,5 +1,13 @@
 import { ActionError } from "./model.js";
 export type Fetch = typeof fetch;
+export function networkFailure(error: unknown, phase: string): ActionError {
+  const cause = error instanceof Error ? error.cause : undefined;
+  const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+  const knownCodes = ["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"];
+  const reason = error instanceof Error && error.name === "TimeoutError" ? "TimeoutError"
+    : typeof code === "string" && knownCodes.includes(code) ? code : undefined;
+  return new ActionError("upstream_unavailable", phase, `Network request failed during ${phase}${reason ? ` (${reason})` : ""}`);
+}
 export async function request(
   fetcher: Fetch,
   url: string,
@@ -10,15 +18,11 @@ export async function request(
   try {
     return await fetcher(url, {
       ...init,
-      redirect: "error",
+      redirect: init.redirect === "manual" ? "manual" : "error",
       signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
     });
-  } catch {
-    throw new ActionError(
-      "upstream_unavailable",
-      phase,
-      `Network request failed during ${phase}`,
-    );
+  } catch (error) {
+    throw networkFailure(error, phase);
   }
 }
 export async function json(

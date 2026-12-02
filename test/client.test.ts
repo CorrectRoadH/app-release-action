@@ -89,7 +89,7 @@ it.each(errorCodes)(
     const deps = harness([
       Response.json(
         { code, phase: "write_back", message: "private-token-0" },
-        { status: ["superseded", "base_changed"].includes(code) ? 409 : 503 },
+        { status: ["superseded", "base_changed"].includes(code) ? 409 : 400 },
       ),
     ]);
     await expect(
@@ -155,6 +155,43 @@ it("sanitizes failed network errors", async () => {
     code: "upstream_unavailable",
     message: "Network request failed during deploy",
   });
+});
+it("replays the same submission after a lost response and retries a gateway failure on polling", async () => {
+  const deps = harness([Response.json(release("accepted")), new Response("gateway down", { status: 502 }), Response.json(release("healthy"))]);
+  deps.fetch.mockRejectedValueOnce(new TypeError("fetch failed"));
+  await deploy(makeRecord(), "http://example", 60_000, deps, () => {});
+  expect(deps.fetch.mock.calls.map(([url]) => url)).toEqual([
+    "http://example/v1/releases", "http://example/v1/releases",
+    "http://example/v1/releases/reader-123-1", "http://example/v1/releases/reader-123-1",
+  ]);
+  expect(deps.fetch.mock.calls[0][1]?.body).toBe(deps.fetch.mock.calls[1][1]?.body);
+  expect(deps.sleep.mock.calls.flat()).toEqual([1000, 5000, 1000]);
+  expect(deps.token).toHaveBeenCalledTimes(4);
+});
+it("stops retrying after six server failures and preserves the last safe error", async () => {
+  const responses = Array.from({ length: 6 }, () => Response.json({ code: "upstream_unavailable", phase: "sync" }, { status: 503 }));
+  const deps = harness(responses);
+  await expect(deploy(makeRecord(), "http://example", 300_000, deps, () => {})).rejects.toMatchObject({ code: "upstream_unavailable", phase: "sync" });
+  expect(deps.sleep.mock.calls.flat()).toEqual([1000, 2000, 4000, 8000, 16000]);
+  expect(deps.fetch).toHaveBeenCalledTimes(6);
+});
+it("retries an interrupted success response body without retrying malformed JSON", async () => {
+  const interrupted = new Response(new ReadableStream({ start(controller) { controller.error(new TypeError("terminated")); } }));
+  const deps = harness([interrupted, new Response("bad json")]);
+  await expect(deploy(makeRecord(), "http://example", 60_000, deps, () => {})).rejects.toMatchObject({ code: "invalid_response" });
+  expect(deps.fetch).toHaveBeenCalledTimes(2);
+});
+it("reports only a known network cause and skips retries past the deadline", async () => {
+  const deps = harness([]);
+  deps.fetch.mockRejectedValue(new TypeError("private", { cause: { code: "ECONNREFUSED", message: "private" } }));
+  await expect(deploy(makeRecord(), "http://example", 500, deps, () => {})).rejects.toMatchObject({ message: "Network request failed during deploy (ECONNREFUSED)" });
+  expect(deps.sleep).not.toHaveBeenCalled();
+});
+it("rejects redirects without following them or retrying the request", async () => {
+  const deps = harness([new Response(null, { status: 307, headers: { Location: "https://other.example" } })]);
+  await expect(deploy(makeRecord(), "http://example", 60_000, deps, () => {})).rejects.toMatchObject({ code: "invalid_response" });
+  expect(deps.fetch.mock.calls[0][1]?.redirect).toBe("manual");
+  expect(deps.fetch).toHaveBeenCalledTimes(1);
 });
 it("rejects unknown status and a mismatched release identity", async () => {
   for (const body of [

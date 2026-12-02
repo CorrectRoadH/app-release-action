@@ -5,7 +5,7 @@ import {
   type ReleaseRecord,
   type Timeline,
 } from "./model.js";
-import { request, json, type Fetch } from "./http.js";
+import { request, networkFailure, type Fetch } from "./http.js";
 export const statuses = [
   "queued",
   "accepted",
@@ -142,7 +142,12 @@ function release(body: unknown): Release {
     error: r.error ? safeError(r.error).toJSON() : null,
   };
 }
-async function callDeployer(
+class RetryableDeployerError extends Error {
+  constructor(readonly failure: ActionError) {
+    super(failure.message);
+  }
+}
+async function attemptDeployer(
   origin: string,
   path: string,
   body: unknown,
@@ -174,6 +179,7 @@ async function callDeployer(
           `${origin}${path}`,
           {
             method: body === undefined ? "GET" : "POST",
+            redirect: "manual",
             headers: {
               Authorization: `Bearer ${token}`,
               "Content-Type": "application/json",
@@ -182,8 +188,23 @@ async function callDeployer(
           },
           "deploy",
           Math.min(30000, Math.max(1, deadline - deps.now())),
-        );
-        const data = await json(response, "deploy");
+        ).catch((error: unknown) => {
+          if (error instanceof ActionError && error.code === "upstream_unavailable")
+            throw new RetryableDeployerError(error);
+          throw error;
+        });
+        if (response.status >= 500 && response.status <= 599) {
+          const body: unknown = await response.json().catch(() => null);
+          const failure = safeError(body, token);
+          throw new RetryableDeployerError(failure.code === "invalid_response"
+            ? new ActionError("upstream_unavailable", "deploy", `Deployer returned HTTP ${response.status}`)
+            : failure);
+        }
+        const data: unknown = await response.json().catch((error: unknown) => {
+          if (response.ok && (error instanceof TypeError || (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))))
+            throw new RetryableDeployerError(networkFailure(error, "deploy"));
+          throw new ActionError("invalid_response", "deploy", "Invalid JSON during deploy");
+        });
         if (!response.ok) throw safeError(data, token);
         if (expired || deps.now() >= deadline)
           throw new ActionError(
@@ -211,6 +232,26 @@ async function callDeployer(
     ]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function callDeployer(
+  origin: string,
+  path: string,
+  body: unknown,
+  deadline: number,
+  deps: ClientDependencies,
+): Promise<unknown> {
+  const retryDeadline = Math.min(deadline, deps.now() + 120_000);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await attemptDeployer(origin, path, body, retryDeadline, deps);
+    } catch (error) {
+      if (!(error instanceof RetryableDeployerError)) throw error;
+      const backoff = 1000 * 2 ** attempt;
+      if (attempt >= 5 || deps.now() + backoff >= retryDeadline) throw error.failure;
+      await deps.sleep(backoff);
+    }
   }
 }
 

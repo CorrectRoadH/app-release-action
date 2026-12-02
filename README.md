@@ -129,6 +129,8 @@ a new plan and immutable image tags for the new attempt.
 
 `healthy`, `noop`, `built`, and `planned` represent successful stages. Superseded releases, failures, API errors, and timeouts fail the step. Failure records contain the error code and phase. Unreached timestamps and durations are `null`.
 
+The action retries deployer connection failures, interrupted successful responses, and HTTP 5xx responses during preflight, submission, and polling. Each call gets up to six attempts with delays of 1, 2, 4, 8, and 16 seconds, within two minutes and the configured deadline. Each attempt obtains a fresh OIDC token. Repeated submissions use the same release ID and payload. Client errors and terminal failure receipts end the step immediately.
+
 The release record lists only component builds from this run.
 
 The action uploads `app-release-record` (14-day retention) and adds version, final status, infrastructure commit, stage durations, pushed bytes, reused layers, and failure details to `$GITHUB_STEP_SUMMARY`, including on failure. If GitHub explicitly reports exhausted artifact storage quota, the action warns and preserves the complete `app-release/v1` JSON in the job summary without changing the release result. Other upload errors, or inability to write that fallback summary, fail the action. Download the artifact or expand the full record in the workflow summary to inspect component details.
@@ -141,7 +143,7 @@ Each component exports an OCI directory using Buildx with GHA cache scope `<app>
 
 `regctl v0.11.7` Linux amd64/arm64 binaries are downloaded over HTTPS and checked against architecture-specific SHA-256 values committed in `src/tools.ts`. Registry authentication is passed in memory and subprocess arguments, with all subprocess output suppressed; the action does not run Docker/regctl login or write registry credentials to disk.
 
-Registry GET/HEAD requests retry transport failures and HTTP 429/500/502/503/504 up to three attempts, with bounded backoff. Authentication denials and invalid manifests remain failures; redirects are rejected. This retry applies only to registry reads, not image pushes or deployment requests.
+Registry GET/HEAD requests retry transport failures and HTTP 429/500/502/503/504 up to three attempts, with bounded backoff. Authentication denials and invalid manifests remain failures; redirects are rejected. Image pushes run once.
 
 For deployment, this Node action downloads and verifies the official `tailscale/github-action v4.4.0` archive at commit `064b10558093f38325e838ddea35486bdc6b1d5c`, then executes its declared `dist/index.js` and `dist/logout/index.js` entrypoints under Node 24. This preserves the official OIDC handshake and ephemeral `tag:ci` daemon lifecycle while keeping the public action a JavaScript action. Tailscale itself is pinned to `1.104.5` with architecture-specific checksums. Deployment requires a fresh runner, passwordless sudo, and no existing Tailscale daemon. The official daemon uses in-memory state. Logs from both official entrypoints are suppressed even in debug mode to avoid echoing credentials.
 

@@ -27245,19 +27245,22 @@ function version(date, runNumber, attempt) {
 var import_promises = require("node:fs/promises");
 
 // src/http.ts
+function networkFailure(error2, phase) {
+  const cause = error2 instanceof Error ? error2.cause : void 0;
+  const code = cause && typeof cause === "object" && "code" in cause ? cause.code : void 0;
+  const knownCodes = ["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"];
+  const reason = error2 instanceof Error && error2.name === "TimeoutError" ? "TimeoutError" : typeof code === "string" && knownCodes.includes(code) ? code : void 0;
+  return new ActionError("upstream_unavailable", phase, `Network request failed during ${phase}${reason ? ` (${reason})` : ""}`);
+}
 async function request(fetcher, url, init, phase, timeoutMs = 3e4) {
   try {
     return await fetcher(url, {
       ...init,
-      redirect: "error",
+      redirect: init.redirect === "manual" ? "manual" : "error",
       signal: AbortSignal.timeout(Math.max(1, timeoutMs))
     });
-  } catch {
-    throw new ActionError(
-      "upstream_unavailable",
-      phase,
-      `Network request failed during ${phase}`
-    );
+  } catch (error2) {
+    throw networkFailure(error2, phase);
   }
 }
 async function json(response, phase) {
@@ -27811,7 +27814,14 @@ function release(body) {
     error: r.error ? safeError(r.error).toJSON() : null
   };
 }
-async function callDeployer(origin, path, body, deadline, deps) {
+var RetryableDeployerError = class extends Error {
+  constructor(failure2) {
+    super(failure2.message);
+    this.failure = failure2;
+  }
+  failure;
+};
+async function attemptDeployer(origin, path, body, deadline, deps) {
   const remaining = deadline - deps.now();
   if (remaining <= 0)
     throw new ActionError(
@@ -27836,6 +27846,7 @@ async function callDeployer(origin, path, body, deadline, deps) {
           `${origin}${path}`,
           {
             method: body === void 0 ? "GET" : "POST",
+            redirect: "manual",
             headers: {
               Authorization: `Bearer ${token}`,
               "Content-Type": "application/json"
@@ -27844,8 +27855,21 @@ async function callDeployer(origin, path, body, deadline, deps) {
           },
           "deploy",
           Math.min(3e4, Math.max(1, deadline - deps.now()))
-        );
-        const data = await json(response, "deploy");
+        ).catch((error2) => {
+          if (error2 instanceof ActionError && error2.code === "upstream_unavailable")
+            throw new RetryableDeployerError(error2);
+          throw error2;
+        });
+        if (response.status >= 500 && response.status <= 599) {
+          const body2 = await response.json().catch(() => null);
+          const failure2 = safeError(body2, token);
+          throw new RetryableDeployerError(failure2.code === "invalid_response" ? new ActionError("upstream_unavailable", "deploy", `Deployer returned HTTP ${response.status}`) : failure2);
+        }
+        const data = await response.json().catch((error2) => {
+          if (response.ok && (error2 instanceof TypeError || error2 instanceof Error && ["TimeoutError", "AbortError"].includes(error2.name)))
+            throw new RetryableDeployerError(networkFailure(error2, "deploy"));
+          throw new ActionError("invalid_response", "deploy", "Invalid JSON during deploy");
+        });
         if (!response.ok) throw safeError(data, token);
         if (expired || deps.now() >= deadline)
           throw new ActionError(
@@ -27873,6 +27897,19 @@ async function callDeployer(origin, path, body, deadline, deps) {
     ]);
   } finally {
     clearTimeout(timer);
+  }
+}
+async function callDeployer(origin, path, body, deadline, deps) {
+  const retryDeadline = Math.min(deadline, deps.now() + 12e4);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await attemptDeployer(origin, path, body, retryDeadline, deps);
+    } catch (error2) {
+      if (!(error2 instanceof RetryableDeployerError)) throw error2;
+      const backoff = 1e3 * 2 ** attempt;
+      if (attempt >= 5 || deps.now() + backoff >= retryDeadline) throw error2.failure;
+      await deps.sleep(backoff);
+    }
   }
 }
 async function preflight(app, components, origin, timeoutMs, deps) {
