@@ -28631,10 +28631,10 @@ var reporter = {
   state: saveState,
   log: info,
   failed: setFailed,
-  artifact: async (path, root) => {
+  artifact: async (path, root, digestsPath) => {
     const quotaMarker = `${path}.quota-exceeded`;
     await (0, import_promises6.rm)(quotaMarker, { force: true });
-    await run(process.execPath, [(0, import_node_path5.join)(__dirname, "artifact.cjs"), path, root], {
+    await run(process.execPath, [(0, import_node_path5.join)(__dirname, "artifact.cjs"), path, root, digestsPath], {
       phase: "artifact",
       timeoutMs: 12e4
     });
@@ -28783,9 +28783,18 @@ async function runAction(report = reporter, overrides = {}) {
   record.durations = durations(record.timeline);
   await (0, import_promises6.writeFile)(recordPath, `${JSON.stringify(record, null, 2)}
 `);
+  const digests = JSON.stringify(
+    Object.fromEntries(
+      record.components.filter((component) => component.digest).map((component) => [component.name, component.digest])
+    )
+  );
   try {
-    if (stage === "release" || stage === "finalize")
-      await report.artifact(recordPath, directory);
+    if (stage === "release" || stage === "finalize") {
+      const digestsPath = (0, import_node_path5.join)(directory, "digests.json");
+      await (0, import_promises6.writeFile)(digestsPath, `${digests}
+`);
+      await report.artifact(recordPath, directory, digestsPath);
+    }
   } catch {
     capture(
       new ActionError(
@@ -28805,11 +28814,7 @@ async function runAction(report = reporter, overrides = {}) {
     "release-id": record.release_id,
     status: record.result.status,
     "infra-commit": record.result.infra_commit,
-    digests: JSON.stringify(
-      Object.fromEntries(
-        record.components.filter((c) => c.digest).map((c) => [c.name, c.digest])
-      )
-    ),
+    digests,
     record: recordPath,
     ...plan && !problem ? { plan: JSON.stringify(plan), "build-components": JSON.stringify(plan.names) } : {},
     ...stage === "build" && !problem ? { "build-result": JSON.stringify(createBuildResult(record)) } : {}

@@ -105758,10 +105758,12 @@ var client = new DefaultArtifactClient();
 
 // src/artifact-main.ts
 var import_node_fs2 = require("node:fs");
-var [path4, root] = process.argv.slice(2);
-if (!path4 || !root) process.exitCode = 1;
+var [path4, root, digestsPath] = process.argv.slice(2);
+var releaseRunAttempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+var releaseRecordArtifactName = Number.isSafeInteger(releaseRunAttempt) && releaseRunAttempt > 1 ? `app-release-record-attempt-${releaseRunAttempt}` : "app-release-record";
+if (!path4 || !root || !digestsPath) process.exitCode = 1;
 else
-  new DefaultArtifactClient().uploadArtifact("app-release-record", [path4], root, { retentionDays: 14 }).catch((error2) => {
+  new DefaultArtifactClient().uploadArtifact(releaseRecordArtifactName, [path4, digestsPath], root, { retentionDays: 14 }).catch((error2) => {
     if (error2 instanceof Error && error2.message.includes("Artifact storage quota has been hit")) (0, import_node_fs2.writeFileSync)(`${path4}.quota-exceeded`, "artifact_quota_exceeded\n");
     else process.exitCode = 1;
   });

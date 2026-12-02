@@ -133,7 +133,9 @@ The action retries deployer connection failures, interrupted successful response
 
 The release record lists only component builds from this run.
 
-The action uploads `app-release-record` (14-day retention) and adds version, final status, infrastructure commit, stage durations, pushed bytes, reused layers, and failure details to `$GITHUB_STEP_SUMMARY`, including on failure. If GitHub explicitly reports exhausted artifact storage quota, the action warns and preserves the complete `app-release/v1` JSON in the job summary without changing the release result. Other upload errors, or inability to write that fallback summary, fail the action. Download the artifact or expand the full record in the workflow summary to inspect component details.
+The release and finalize stages upload `app-release-record` with `record.json` and `digests.json` (14-day retention). On reruns, download `app-release-record-attempt-<run_attempt>` for the attempt you want to inspect. `digests.json` matches the `digests` output.
+
+The action adds version, final status, infrastructure commit, stage durations, pushed bytes, reused layers, and failure details to `$GITHUB_STEP_SUMMARY`, including on failure. If GitHub explicitly reports exhausted artifact storage quota, the action warns and preserves the complete `app-release/v1` JSON in the job summary without changing the release result. Other upload errors, or inability to write that fallback summary, fail the action. Download the artifact or expand the full record in the workflow summary to inspect component details.
 
 BuildKit cache hits and misses count unique completed rawjson vertices. Layer reuse comes from individual GHCR blob HEAD requests before pushing; only `404` means absent. `image_bytes` sums compressed manifest layer sizes; `pushed_bytes` sums missing compressed blobs, excluding config/manifest bytes and protocol overhead. Durations use the total first-start to last-finish spans for builds and pushes, so sequential multi-component spans include intervening work, as defined by the contract.
 

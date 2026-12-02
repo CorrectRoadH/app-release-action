@@ -180,6 +180,8 @@ it.each([
     expect(JSON.parse(outputs.get("digests")!)).toEqual(
       Object.fromEntries(updated.map((name) => [name, digest])),
     );
+    expect(JSON.parse(await readFile(join(directory, "app-release", "digests.json"), "utf8")))
+      .toEqual(JSON.parse(outputs.get("digests")!));
     const record = JSON.parse(await readFile(outputs.get("record")!, "utf8"));
     expect(record.components.map((component: { name: string }) => component.name)).toEqual(updated);
 

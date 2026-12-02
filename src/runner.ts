@@ -24,7 +24,7 @@ export interface Reporter {
   state: (key: string, value: string) => void;
   log: (message: string) => void;
   failed: (message: string) => void;
-  artifact: (path: string, root: string) => Promise<void>;
+  artifact: (path: string, root: string, digestsPath: string) => Promise<void>;
 }
 export const reporter: Reporter = {
   input: core.getInput,
@@ -32,10 +32,10 @@ export const reporter: Reporter = {
   state: core.saveState,
   log: core.info,
   failed: core.setFailed,
-  artifact: async (path, root) => {
+  artifact: async (path, root, digestsPath) => {
     const quotaMarker = `${path}.quota-exceeded`;
     await rm(quotaMarker, { force: true });
-    await run(process.execPath, [join(__dirname, "artifact.cjs"), path, root], {
+    await run(process.execPath, [join(__dirname, "artifact.cjs"), path, root, digestsPath], {
       phase: "artifact",
       timeoutMs: 120000,
     });
@@ -182,9 +182,19 @@ export async function runAction(
   }
   record.durations = durations(record.timeline);
   await writeFile(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+  const digests = JSON.stringify(
+    Object.fromEntries(
+      record.components
+        .filter((component) => component.digest)
+        .map((component) => [component.name, component.digest]),
+    ),
+  );
   try {
-    if (stage === "release" || stage === "finalize")
-      await report.artifact(recordPath, directory);
+    if (stage === "release" || stage === "finalize") {
+      const digestsPath = join(directory, "digests.json");
+      await writeFile(digestsPath, `${digests}\n`);
+      await report.artifact(recordPath, directory, digestsPath);
+    }
   } catch {
     capture(
       new ActionError(
@@ -204,13 +214,7 @@ export async function runAction(
     "release-id": record.release_id,
     status: record.result.status,
     "infra-commit": record.result.infra_commit,
-    digests: JSON.stringify(
-      Object.fromEntries(
-        record.components
-          .filter((c) => c.digest)
-          .map((c) => [c.name, c.digest]),
-      ),
-    ),
+    digests,
     record: recordPath,
     ...(plan && !problem ? { plan: JSON.stringify(plan), "build-components": JSON.stringify(plan.names) } : {}),
     ...(stage === "build" && !problem ? { "build-result": JSON.stringify(createBuildResult(record)) } : {}),
