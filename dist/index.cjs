@@ -5779,7 +5779,7 @@ var require_client_h1 = __commonJS({
       kResume,
       kHTTPContext
     } = require_symbols();
-    var constants3 = require_constants2();
+    var constants4 = require_constants2();
     var EMPTY_BUF = Buffer.alloc(0);
     var FastBuffer = Buffer[Symbol.species];
     var addListener = util.addListener;
@@ -5854,7 +5854,7 @@ var require_client_h1 = __commonJS({
       constructor(client2, socket, { exports: exports3 }) {
         assert(Number.isFinite(client2[kMaxHeadersSize]) && client2[kMaxHeadersSize] > 0);
         this.llhttp = exports3;
-        this.ptr = this.llhttp.llhttp_alloc(constants3.TYPE.RESPONSE);
+        this.ptr = this.llhttp.llhttp_alloc(constants4.TYPE.RESPONSE);
         this.client = client2;
         this.socket = socket;
         this.timeout = null;
@@ -5949,11 +5949,11 @@ var require_client_h1 = __commonJS({
             currentBufferRef = null;
           }
           const offset = llhttp.llhttp_get_error_pos(this.ptr) - currentBufferPtr;
-          if (ret !== constants3.ERROR.OK) {
+          if (ret !== constants4.ERROR.OK) {
             const body = data.subarray(offset);
-            if (ret === constants3.ERROR.PAUSED_UPGRADE) {
+            if (ret === constants4.ERROR.PAUSED_UPGRADE) {
               this.onUpgrade(body);
-            } else if (ret === constants3.ERROR.PAUSED) {
+            } else if (ret === constants4.ERROR.PAUSED) {
               this.paused = true;
               socket.unshift(body);
             } else {
@@ -5976,10 +5976,10 @@ var require_client_h1 = __commonJS({
         } finally {
           currentParser = null;
         }
-        if (ret === constants3.ERROR.OK) {
+        if (ret === constants4.ERROR.OK) {
           return null;
         }
-        if (ret === constants3.ERROR.PAUSED || ret === constants3.ERROR.PAUSED_UPGRADE) {
+        if (ret === constants4.ERROR.PAUSED || ret === constants4.ERROR.PAUSED_UPGRADE) {
           this.paused = true;
           return null;
         }
@@ -5996,7 +5996,7 @@ var require_client_h1 = __commonJS({
           const len = new Uint8Array(llhttp.memory.buffer, ptr).indexOf(0);
           message = "Response does not match the HTTP/1.1 protocol (" + Buffer.from(llhttp.memory.buffer, ptr, len).toString() + ")";
         }
-        return new HTTPParserError(message, constants3.ERROR[ret], data);
+        return new HTTPParserError(message, constants4.ERROR[ret], data);
       }
       destroy() {
         assert(this.ptr != null);
@@ -6176,7 +6176,7 @@ var require_client_h1 = __commonJS({
           socket[kBlocking] = false;
           client2[kResume]();
         }
-        return pause ? constants3.ERROR.PAUSED : 0;
+        return pause ? constants4.ERROR.PAUSED : 0;
       }
       onBody(buf) {
         const { client: client2, socket, statusCode, maxResponseSize } = this;
@@ -6198,7 +6198,7 @@ var require_client_h1 = __commonJS({
         }
         this.bytesRead += buf.length;
         if (request2.onData(buf) === false) {
-          return constants3.ERROR.PAUSED;
+          return constants4.ERROR.PAUSED;
         }
       }
       onMessageComplete() {
@@ -6234,13 +6234,13 @@ var require_client_h1 = __commonJS({
         if (socket[kWriting]) {
           assert(client2[kRunning] === 0);
           util.destroy(socket, new InformationalError("reset"));
-          return constants3.ERROR.PAUSED;
+          return constants4.ERROR.PAUSED;
         } else if (!shouldKeepAlive) {
           util.destroy(socket, new InformationalError("reset"));
-          return constants3.ERROR.PAUSED;
+          return constants4.ERROR.PAUSED;
         } else if (socket[kReset] && client2[kRunning] === 0) {
           util.destroy(socket, new InformationalError("reset"));
-          return constants3.ERROR.PAUSED;
+          return constants4.ERROR.PAUSED;
         } else if (client2[kPipelining] == null || client2[kPipelining] === 1) {
           setImmediate(() => client2[kResume]());
         } else {
@@ -26980,7 +26980,7 @@ function saveState(name2, value) {
 
 // src/runner.ts
 var import_promises6 = require("node:fs/promises");
-var import_node_fs = require("node:fs");
+var import_node_fs2 = require("node:fs");
 var import_node_path5 = require("node:path");
 var import_promises7 = require("node:timers/promises");
 
@@ -27415,6 +27415,7 @@ async function metadata(record, token, env, fetcher) {
 }
 
 // src/action.ts
+var import_node_fs = require("node:fs");
 var import_promises4 = require("node:fs/promises");
 var import_node_path3 = require("node:path");
 var import_node_crypto2 = require("node:crypto");
@@ -28290,6 +28291,27 @@ async function readMetadata(record, token, deps) {
   }
 }
 async function build(inputs, buildComponents, record, token, directory, deps, includeMetadata = false) {
+  const endpoint = process.env.CI_BUILDKIT_ENDPOINT;
+  const remote = endpoint !== void 0;
+  let driverArgs = ["--driver", "docker-container"];
+  if (remote) {
+    if (!endpoint.trim())
+      throw new ActionError("invalid_buildkit_endpoint", "setup", "CI_BUILDKIT_ENDPOINT must not be empty");
+    const tlsFiles = {
+      cacert: "/etc/buildkit-client/ca.crt",
+      cert: "/etc/buildkit-client/tls.crt",
+      key: "/etc/buildkit-client/tls.key"
+    };
+    for (const path of Object.values(tlsFiles)) {
+      try {
+        await (0, import_promises4.access)(path, import_node_fs.constants.R_OK);
+      } catch {
+        throw new ActionError("buildkit_tls_unavailable", "setup", `CI_BUILDKIT_ENDPOINT requires a readable TLS file at ${path}`);
+      }
+    }
+    const options = Object.entries(tlsFiles).map(([key, path]) => `${key}=${path}`);
+    driverArgs = ["--driver", "remote", "--driver-opt", options.join(","), endpoint];
+  }
   const tools = (0, import_node_path3.join)(directory, "tools");
   const regctl = await deps.installRegctl(tools, process.arch, deps.fetch);
   if (includeMetadata) await readMetadata(record, token, deps);
@@ -28298,7 +28320,7 @@ async function build(inputs, buildComponents, record, token, directory, deps, in
   try {
     await deps.exec(
       "docker",
-      ["buildx", "create", "--name", builder, "--driver", "docker-container"],
+      ["buildx", "create", "--name", builder, ...driverArgs],
       { phase: "setup" }
     );
     const auth = [
@@ -28346,10 +28368,12 @@ async function build(inputs, buildComponents, record, token, directory, deps, in
           `type=oci,dest=${directoryOCI},tar=false`,
           "--progress=rawjson",
           "--provenance=false",
-          "--cache-from",
-          `type=gha,scope=${inputs.app}-${component.name}`,
-          "--cache-to",
-          `type=gha,mode=max,scope=${inputs.app}-${component.name}`,
+          ...remote ? [] : [
+            "--cache-from",
+            `type=gha,scope=${inputs.app}-${component.name}`,
+            "--cache-to",
+            `type=gha,mode=max,scope=${inputs.app}-${component.name}`
+          ],
           ...Object.entries(labels).flatMap(([k, v]) => [
             "--label",
             `${k}=${v}`
@@ -28427,8 +28451,8 @@ ${error2.detail}
             "push",
             "GHCR returned an invalid digest"
           );
-        const remote = await registry.manifest(c.digest, inputs.platform);
-        if (remote.layers.length !== manifest.layers.length || remote.layers.some(
+        const remote2 = await registry.manifest(c.digest, inputs.platform);
+        if (remote2.layers.length !== manifest.layers.length || remote2.layers.some(
           (l, i) => l.digest !== manifest.layers[i].digest || l.size !== manifest.layers[i].size
         ))
           throw new ActionError(
@@ -28436,8 +28460,8 @@ ${error2.detail}
             "push",
             "Pushed layers differ from the exported image"
           );
-        c.image_bytes = remote.layers.reduce((sum, l) => sum + l.size, 0);
-        c.layers = remote.layers.length;
+        c.image_bytes = remote2.layers.reduce((sum, l) => sum + l.size, 0);
+        c.layers = remote2.layers.length;
       } catch (error2) {
         throw failure(error2, "push");
       } finally {
@@ -28638,7 +28662,7 @@ var reporter = {
       phase: "artifact",
       timeoutMs: 12e4
     });
-    if ((0, import_node_fs.existsSync)(quotaMarker)) {
+    if ((0, import_node_fs2.existsSync)(quotaMarker)) {
       if (!process.env.GITHUB_STEP_SUMMARY)
         throw new ActionError(
           "artifact_quota_exceeded",

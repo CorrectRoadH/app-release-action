@@ -141,7 +141,9 @@ BuildKit cache hits and misses count unique completed rawjson vertices. Layer re
 
 ## Runtime and credentials
 
-Each component exports an OCI directory using Buildx with GHA cache scope `<app>-<component>`, classifies compressed layers, then pushes using `regctl image copy`. The remote digest and layer descriptors are read back before deployment. Temporary OCI directories and the action-owned Buildx builder are cleaned up on success and failure; a post hook provides fallback cleanup after cancellation.
+Each component exports an OCI directory using Buildx, classifies compressed layers, then pushes using `regctl image copy`. The remote digest and layer descriptors are read back before deployment. Temporary OCI directories and the action-owned Buildx builder are cleaned up on success and failure. A post hook provides fallback cleanup after cancellation.
+
+By default the action uses a `docker-container` builder with GHA cache scope `<app>-<component>`. Set `CI_BUILDKIT_ENDPOINT` on the runner (for example, `tcp://buildkitd.ci-buildkit.svc.cluster.local:1234`) to use a remote BuildKit daemon and its resident cache. The action requires readable mTLS files at `/etc/buildkit-client/ca.crt`, `/etc/buildkit-client/tls.crt`, and `/etc/buildkit-client/tls.key`. Setup fails if any file is missing or unreadable. Remote builder cleanup removes the local Buildx registration and leaves the daemon running.
 
 `regctl v0.11.7` Linux amd64/arm64 binaries are downloaded over HTTPS and checked against architecture-specific SHA-256 values committed in `src/tools.ts`. Registry authentication is passed in memory and subprocess arguments, with all subprocess output suppressed; the action does not run Docker/regctl login or write registry credentials to disk.
 

@@ -1,4 +1,5 @@
-import { mkdir, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { type Inputs, imageName } from "./inputs.js";
@@ -133,6 +134,27 @@ async function build(
   deps: Dependencies,
   includeMetadata = false,
 ): Promise<void> {
+  const endpoint = process.env.CI_BUILDKIT_ENDPOINT;
+  const remote = endpoint !== undefined;
+  let driverArgs = ["--driver", "docker-container"];
+  if (remote) {
+    if (!endpoint.trim())
+      throw new ActionError("invalid_buildkit_endpoint", "setup", "CI_BUILDKIT_ENDPOINT must not be empty");
+    const tlsFiles = {
+      cacert: "/etc/buildkit-client/ca.crt",
+      cert: "/etc/buildkit-client/tls.crt",
+      key: "/etc/buildkit-client/tls.key",
+    };
+    for (const path of Object.values(tlsFiles)) {
+      try {
+        await access(path, constants.R_OK);
+      } catch {
+        throw new ActionError("buildkit_tls_unavailable", "setup", `CI_BUILDKIT_ENDPOINT requires a readable TLS file at ${path}`);
+      }
+    }
+    const options = Object.entries(tlsFiles).map(([key, path]) => `${key}=${path}`);
+    driverArgs = ["--driver", "remote", "--driver-opt", options.join(","), endpoint];
+  }
   const tools = join(directory, "tools");
   const regctl = await deps.installRegctl(tools, process.arch, deps.fetch);
   if (includeMetadata) await readMetadata(record, token, deps);
@@ -141,7 +163,7 @@ async function build(
   try {
     await deps.exec(
       "docker",
-      ["buildx", "create", "--name", builder, "--driver", "docker-container"],
+      ["buildx", "create", "--name", builder, ...driverArgs],
       { phase: "setup" },
     );
     const auth = [
@@ -189,10 +211,12 @@ async function build(
           `type=oci,dest=${directoryOCI},tar=false`,
           "--progress=rawjson",
           "--provenance=false",
-          "--cache-from",
-          `type=gha,scope=${inputs.app}-${component.name}`,
-          "--cache-to",
-          `type=gha,mode=max,scope=${inputs.app}-${component.name}`,
+          ...(remote ? [] : [
+            "--cache-from",
+            `type=gha,scope=${inputs.app}-${component.name}`,
+            "--cache-to",
+            `type=gha,mode=max,scope=${inputs.app}-${component.name}`,
+          ]),
           ...Object.entries(labels).flatMap(([k, v]) => [
             "--label",
             `${k}=${v}`,

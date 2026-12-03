@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAction } from "../src/runner.js";
@@ -12,8 +13,16 @@ const timestamp = "2026-01-01T00:00:00Z";
 const baseline = { revision: "a".repeat(40), state: "b".repeat(64) };
 const digest = `sha256:${"c".repeat(64)}`;
 const manifest = { config: { digest, size: 1 }, layers: [] };
+const endpoint = "tcp://buildkitd.ci-buildkit.svc.cluster.local:1234";
+const tlsFiles = ["ca.crt", "tls.crt", "tls.key"].map((file) => `/etc/buildkit-client/${file}`);
+
+vi.mock(import("node:fs/promises"), async (original) => ({
+  ...await original(),
+  access: vi.fn(),
+}));
 
 afterEach(() => {
+  vi.mocked(access).mockReset();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -29,6 +38,8 @@ it.each([
   { scenario: "empty changes", changes: "[]" },
   { scenario: "all components changed", changes: JSON.stringify(names) },
   { scenario: "build-only", buildOnly: true },
+  { scenario: "remote BuildKit", buildOnly: true, remote: true },
+  { scenario: "remote BuildKit with a missing TLS key", buildOnly: true, remote: true, missingTLS: true },
   { scenario: "matrix with a matching baseline", matrix: true, incremental: true },
   { scenario: "matrix falling back to every component", matrix: true, legacy: true },
 ])("builds, pushes and reports the expected components with $scenario", async (test) => {
@@ -49,7 +60,11 @@ it.each([
       GITHUB_STEP_SUMMARY: undefined,
       ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+      CI_BUILDKIT_ENDPOINT: test.remote ? endpoint : undefined,
     })) vi.stubEnv(key, value);
+    vi.mocked(access).mockImplementation(async (path) => {
+      if (test.missingTLS && path === tlsFiles[2]) throw new Error("ENOENT");
+    });
 
     const inputs: Record<string, string> = {
       app: "reader",
@@ -67,14 +82,36 @@ it.each([
     const requests: unknown[] = [];
     const outputs = new Map<string, string>();
     const failed = vi.fn();
-    const exec: Run = async (_command, args) => {
+    const builders: string[] = [];
+    const removedBuilders: string[][] = [];
+    const exec: Run = async (command, args) => {
+      if (args[1] === "create") {
+        expect(command).toBe("docker");
+        const builder = args[3];
+        builders.push(builder);
+        expect(args).toEqual([
+          "buildx", "create", "--name", builder, "--driver",
+          ...(test.remote ? [
+            "remote", "--driver-opt",
+            `cacert=${tlsFiles[0]},cert=${tlsFiles[1]},key=${tlsFiles[2]}`, endpoint,
+          ] : ["docker-container"]),
+        ]);
+      }
+      if (args[1] === "rm") removedBuilders.push([command, ...args]);
       if (args[1] === "build") {
         const file = args[args.indexOf("--file") + 1];
         built.push(file);
         const name = file.split("/")[0];
-        expect(args[args.indexOf("--cache-from") + 1]).toBe(`type=gha,scope=reader-${name}`);
-        expect(args[args.indexOf("--cache-to") + 1]).toBe(`type=gha,mode=max,scope=reader-${name}`);
+        expect(args[args.indexOf("--builder") + 1]).toBe(builders.at(-1));
+        if (test.remote) {
+          expect(args).not.toContain("--cache-from");
+          expect(args).not.toContain("--cache-to");
+        } else {
+          expect(args[args.indexOf("--cache-from") + 1]).toBe(`type=gha,scope=reader-${name}`);
+          expect(args[args.indexOf("--cache-to") + 1]).toBe(`type=gha,mode=max,scope=reader-${name}`);
+        }
         const output = args[args.indexOf("--output") + 1];
+        expect(output).toMatch(/^type=oci,dest=.+,tar=false$/);
         const oci = output.slice("type=oci,dest=".length, -",tar=false".length);
         await mkdir(oci);
         await writeFile(join(oci, "index.json"), JSON.stringify(manifest));
@@ -169,6 +206,31 @@ it.each([
       expect(artifact).toHaveBeenCalledOnce();
     } else {
       await invoke();
+    }
+
+    expect(vi.mocked(access).mock.calls.map(([path]) => path)).toEqual(test.remote ? tlsFiles : []);
+    expect(removedBuilders).toEqual(builders.map((builder) => ["docker", "buildx", "rm", "--force", builder]));
+    if (test.missingTLS) {
+      expect(outputs.get("status")).toBe("failed");
+      expect(failed).toHaveBeenCalledWith(expect.stringContaining(tlsFiles[2]));
+      expect(builders).toEqual([]);
+      expect(built).toEqual([]);
+      expect(pushed).toEqual([]);
+      return;
+    }
+    if (test.buildOnly) {
+      const dockerLog = join(directory, "docker-args");
+      await writeFile(join(directory, "docker"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$DOCKER_LOG"\n', { mode: 0o700 });
+      const post = spawnSync(process.execPath, ["dist/post.cjs"], {
+        env: {
+          ...process.env, PATH: directory, DOCKER_LOG: dockerLog,
+          STATE_builder: builders[0], STATE_tailscale: "", STATE_work: "",
+        },
+        encoding: "utf8",
+        timeout: 10000,
+      });
+      expect(post.status, post.stderr).toBe(0);
+      expect(await readFile(dockerLog, "utf8")).toBe(`buildx\nrm\n--force\n${builders[0]}\n`);
     }
 
     const status = test.conflict ? "failed" : test.buildOnly ? "built" : "healthy";
