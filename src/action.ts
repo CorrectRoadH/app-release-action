@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, mkdir, rm } from "node:fs/promises";
+import { access, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { type Inputs, imageName } from "./inputs.js";
@@ -24,6 +24,7 @@ import { collectBuilds, createPlan, readPlan, type Plan, type Stage } from "./st
 export const UPSTREAM_REVISION_LABEL =
   "io.github.correctroadh.app-release-action.upstream-revision";
 export interface Dependencies {
+  buildkitClientDirectory?: string;
   exec: Run;
   fetch: Fetch;
   now: () => Date;
@@ -134,22 +135,30 @@ async function build(
   deps: Dependencies,
   includeMetadata = false,
 ): Promise<void> {
-  const endpoint = process.env.CI_BUILDKIT_ENDPOINT;
+  const clientDirectory = deps.buildkitClientDirectory ?? "/etc/buildkit-client";
+  const endpointPath = join(clientDirectory, "endpoint");
+  let endpoint: string | undefined;
+  try {
+    endpoint = (await readFile(endpointPath, "utf8")).trim();
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
+      throw new ActionError("invalid_buildkit_endpoint", "setup", `Cannot read BuildKit endpoint file at ${endpointPath}`);
+  }
   const remote = endpoint !== undefined;
   let driverArgs = ["--driver", "docker-container"];
   if (remote) {
-    if (!endpoint.trim())
-      throw new ActionError("invalid_buildkit_endpoint", "setup", "CI_BUILDKIT_ENDPOINT must not be empty");
+    if (!endpoint)
+      throw new ActionError("invalid_buildkit_endpoint", "setup", `BuildKit endpoint file at ${endpointPath} must not be empty`);
     const tlsFiles = {
-      cacert: "/etc/buildkit-client/ca.crt",
-      cert: "/etc/buildkit-client/tls.crt",
-      key: "/etc/buildkit-client/tls.key",
+      cacert: join(clientDirectory, "ca.crt"),
+      cert: join(clientDirectory, "tls.crt"),
+      key: join(clientDirectory, "tls.key"),
     };
     for (const path of Object.values(tlsFiles)) {
       try {
         await access(path, constants.R_OK);
       } catch {
-        throw new ActionError("buildkit_tls_unavailable", "setup", `CI_BUILDKIT_ENDPOINT requires a readable TLS file at ${path}`);
+        throw new ActionError("buildkit_tls_unavailable", "setup", `Remote BuildKit requires a readable TLS file at ${path}`);
       }
     }
     const options = Object.entries(tlsFiles).map(([key, path]) => `${key}=${path}`);

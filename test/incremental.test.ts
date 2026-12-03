@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,15 +14,8 @@ const baseline = { revision: "a".repeat(40), state: "b".repeat(64) };
 const digest = `sha256:${"c".repeat(64)}`;
 const manifest = { config: { digest, size: 1 }, layers: [] };
 const endpoint = "tcp://buildkitd.ci-buildkit.svc.cluster.local:1234";
-const tlsFiles = ["ca.crt", "tls.crt", "tls.key"].map((file) => `/etc/buildkit-client/${file}`);
-
-vi.mock(import("node:fs/promises"), async (original) => ({
-  ...await original(),
-  access: vi.fn(),
-}));
 
 afterEach(() => {
-  vi.mocked(access).mockReset();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -37,14 +30,23 @@ it.each([
   { scenario: "missing changes input", changes: "" },
   { scenario: "empty changes", changes: "[]" },
   { scenario: "all components changed", changes: JSON.stringify(names) },
-  { scenario: "build-only", buildOnly: true },
+  { scenario: "build-only with no BuildKit endpoint file", buildOnly: true },
   { scenario: "remote BuildKit", buildOnly: true, remote: true },
+  { scenario: "remote BuildKit with an empty endpoint file", buildOnly: true, remote: true, emptyEndpoint: true },
   { scenario: "remote BuildKit with a missing TLS key", buildOnly: true, remote: true, missingTLS: true },
   { scenario: "matrix with a matching baseline", matrix: true, incremental: true },
   { scenario: "matrix falling back to every component", matrix: true, legacy: true },
 ])("builds, pushes and reports the expected components with $scenario", async (test) => {
   const directory = await mkdtemp(join(tmpdir(), "app-release-incremental-"));
   try {
+    const buildkitClientDirectory = join(directory, "buildkit-client");
+    const endpointPath = join(buildkitClientDirectory, "endpoint");
+    const tlsFiles = ["ca.crt", "tls.crt", "tls.key"].map((file) => join(buildkitClientDirectory, file));
+    await mkdir(buildkitClientDirectory);
+    if (test.remote) {
+      await writeFile(endpointPath, test.emptyEndpoint ? " \n\t" : ` \t${endpoint}\n`);
+      await Promise.all((test.missingTLS ? tlsFiles.slice(0, -1) : tlsFiles).map((file) => writeFile(file, "fixture")));
+    }
     vi.stubGlobal("process", { ...process, platform: "linux" });
     for (const [key, value] of Object.entries({
       RUNNER_TEMP: directory,
@@ -60,11 +62,7 @@ it.each([
       GITHUB_STEP_SUMMARY: undefined,
       ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
-      CI_BUILDKIT_ENDPOINT: test.remote ? endpoint : undefined,
     })) vi.stubEnv(key, value);
-    vi.mocked(access).mockImplementation(async (path) => {
-      if (test.missingTLS && path === tlsFiles[2]) throw new Error("ENOENT");
-    });
 
     const inputs: Record<string, string> = {
       app: "reader",
@@ -156,6 +154,7 @@ it.each([
       state: vi.fn(), log: vi.fn(), failed,
       artifact,
     }, {
+      buildkitClientDirectory,
       exec,
       fetch: fetcher,
       now: () => new Date(time),
@@ -208,11 +207,11 @@ it.each([
       await invoke();
     }
 
-    expect(vi.mocked(access).mock.calls.map(([path]) => path)).toEqual(test.remote ? tlsFiles : []);
     expect(removedBuilders).toEqual(builders.map((builder) => ["docker", "buildx", "rm", "--force", builder]));
-    if (test.missingTLS) {
+    if (test.emptyEndpoint || test.missingTLS) {
       expect(outputs.get("status")).toBe("failed");
-      expect(failed).toHaveBeenCalledWith(expect.stringContaining(tlsFiles[2]));
+      const message = test.emptyEndpoint ? `${endpointPath} must not be empty` : `TLS file at ${tlsFiles[2]}`;
+      expect(failed).toHaveBeenCalledWith(expect.stringContaining(message));
       expect(builders).toEqual([]);
       expect(built).toEqual([]);
       expect(pushed).toEqual([]);

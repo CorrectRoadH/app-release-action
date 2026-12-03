@@ -28291,22 +28291,30 @@ async function readMetadata(record, token, deps) {
   }
 }
 async function build(inputs, buildComponents, record, token, directory, deps, includeMetadata = false) {
-  const endpoint = process.env.CI_BUILDKIT_ENDPOINT;
+  const clientDirectory = deps.buildkitClientDirectory ?? "/etc/buildkit-client";
+  const endpointPath = (0, import_node_path3.join)(clientDirectory, "endpoint");
+  let endpoint;
+  try {
+    endpoint = (await (0, import_promises4.readFile)(endpointPath, "utf8")).trim();
+  } catch (error2) {
+    if (!(error2 instanceof Error && "code" in error2 && error2.code === "ENOENT"))
+      throw new ActionError("invalid_buildkit_endpoint", "setup", `Cannot read BuildKit endpoint file at ${endpointPath}`);
+  }
   const remote = endpoint !== void 0;
   let driverArgs = ["--driver", "docker-container"];
   if (remote) {
-    if (!endpoint.trim())
-      throw new ActionError("invalid_buildkit_endpoint", "setup", "CI_BUILDKIT_ENDPOINT must not be empty");
+    if (!endpoint)
+      throw new ActionError("invalid_buildkit_endpoint", "setup", `BuildKit endpoint file at ${endpointPath} must not be empty`);
     const tlsFiles = {
-      cacert: "/etc/buildkit-client/ca.crt",
-      cert: "/etc/buildkit-client/tls.crt",
-      key: "/etc/buildkit-client/tls.key"
+      cacert: (0, import_node_path3.join)(clientDirectory, "ca.crt"),
+      cert: (0, import_node_path3.join)(clientDirectory, "tls.crt"),
+      key: (0, import_node_path3.join)(clientDirectory, "tls.key")
     };
     for (const path of Object.values(tlsFiles)) {
       try {
         await (0, import_promises4.access)(path, import_node_fs.constants.R_OK);
       } catch {
-        throw new ActionError("buildkit_tls_unavailable", "setup", `CI_BUILDKIT_ENDPOINT requires a readable TLS file at ${path}`);
+        throw new ActionError("buildkit_tls_unavailable", "setup", `Remote BuildKit requires a readable TLS file at ${path}`);
       }
     }
     const options = Object.entries(tlsFiles).map(([key, path]) => `${key}=${path}`);
