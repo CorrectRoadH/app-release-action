@@ -22,6 +22,7 @@ export const errorCodes = [
   "app_not_registered",
   "identity_mismatch",
   "invalid_request",
+  "invalid_kustomization",
   "components_mismatch",
   "version_mismatch",
   "superseded",
@@ -93,9 +94,12 @@ function safeError(body: unknown, token = ""): ActionError {
       ),
     );
   };
-  const detail = code === "components_mismatch"
-    ? `; missing=${names(error?.missing)}; unexpected=${names(error?.unexpected)}`
-    : "";
+  let detail = "";
+  if (code === "components_mismatch") {
+    detail = `; missing=${names(error?.missing)}; unexpected=${names(error?.unexpected)}`;
+  } else if (code === "invalid_kustomization") {
+    detail = ". Check the app's kustomization images in it-infra and remove any newName entries.";
+  }
   return new ActionError(
     code, phase, `Deployer returned ${code} during ${phase}${detail}`,
   );

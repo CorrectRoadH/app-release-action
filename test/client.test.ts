@@ -279,6 +279,28 @@ it.each(errorCodes)("preflight rejects deployer error %s", async (code) => {
   const deps = harness([Response.json({ code, phase: "authorization" }, { status: 403 })]);
   await expect(preflight("reader", ["app"], "http://example", 10000, deps)).rejects.toMatchObject({ code });
 });
+it.each([
+  {
+    operation: "preflight",
+    run: (deps: ReturnType<typeof harness>) =>
+      preflight("reader", ["app"], "http://example", 10000, deps),
+  },
+  {
+    operation: "submission",
+    run: (deps: ReturnType<typeof harness>) =>
+      deploy(makeRecord(), "http://example", 10000, deps, () => {}),
+  },
+])("$operation reports how to fix an invalid kustomization", async ({ run }) => {
+  const deps = harness([Response.json({
+    code: "invalid_kustomization", phase: "validation", message: "private-token-0",
+  }, { status: 422 })]);
+  await expect(run(deps)).rejects.toMatchObject({
+    code: "invalid_kustomization",
+    phase: "validation",
+    message: "Deployer returned invalid_kustomization during validation. Check the app's kustomization images in it-infra and remove any newName entries.",
+  });
+  expect(deps.fetch).toHaveBeenCalledTimes(1);
+});
 it.each([{}, { ok: true }, { ok: false, components: {} }, { ok: true, components: { other: "image" } }])(
   "preflight rejects malformed success response %j", async (body) => {
     await expect(preflight("reader", ["app"], "http://example", 10000, harness([Response.json(body)])))

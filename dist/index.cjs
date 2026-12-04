@@ -27738,6 +27738,7 @@ var errorCodes = [
   "app_not_registered",
   "identity_mismatch",
   "invalid_request",
+  "invalid_kustomization",
   "components_mismatch",
   "version_mismatch",
   "superseded",
@@ -27778,7 +27779,12 @@ function safeError(body, token = "") {
       )
     );
   };
-  const detail = code === "components_mismatch" ? `; missing=${names(error2?.missing)}; unexpected=${names(error2?.unexpected)}` : "";
+  let detail = "";
+  if (code === "components_mismatch") {
+    detail = `; missing=${names(error2?.missing)}; unexpected=${names(error2?.unexpected)}`;
+  } else if (code === "invalid_kustomization") {
+    detail = ". Check the app's kustomization images in it-infra and remove any newName entries.";
+  }
   return new ActionError(
     code,
     phase,

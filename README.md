@@ -129,6 +129,8 @@ a new plan and immutable image tags for the new attempt.
 
 `healthy`, `noop`, `built`, and `planned` represent successful stages. Superseded releases, failures, API errors, and timeouts fail the step. Failure records contain the error code and phase. Unreached timestamps and durations are `null`.
 
+If the deployer returns HTTP 422 with `invalid_kustomization` during validation, check the app's Kustomization `images` entries in `it-infra` and remove any `newName` fields.
+
 The action retries deployer connection failures, interrupted successful responses, and HTTP 5xx responses during preflight, submission, and polling. Each call gets up to six attempts with delays of 1, 2, 4, 8, and 16 seconds, within two minutes and the configured deadline. Each attempt obtains a fresh OIDC token. Repeated submissions use the same release ID and payload. Client errors and terminal failure receipts end the step immediately.
 
 The release record lists only component builds from this run.
