@@ -63,10 +63,10 @@ async function listVersions(fetcher: Fetch, token: string, base: string) {
 }
 
 /**
- * Deletes the versions of a GHCR image older than its newest `keep` tagged
- * versions. Manifests referenced by a kept index stay, and versions newer
- * than the oldest kept one are never touched (a concurrent push may still be
- * tagging them). Returns how many versions were deleted.
+ * Keeps the newest `keep` ordinary tagged versions and all versions with a
+ * `keep-` tag, along with their referenced manifests. Versions newer than the
+ * oldest kept ordinary version may still be in use by a concurrent push.
+ * Returns how many versions were deleted.
  */
 export async function pruneVersions(
   image: string,
@@ -81,12 +81,23 @@ export async function pruneVersions(
   const base = `${await packageScope(fetcher, token, owner)}/packages/container/${encodeURIComponent(name)}`;
   const versions = (await listVersions(fetcher, token, base))
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  const kept = versions.filter((v) => v.metadata?.container?.tags?.length).slice(0, keep);
-  if (kept.length < keep) return 0;
-  const cutoff = Date.parse(kept[kept.length - 1].created_at);
-  const protectedDigests = new Set(kept.map((v) => v.name));
-  for (const version of kept)
-    for (const child of await manifests.children(version.name)) protectedDigests.add(child);
+  const ordinaryReleases: PackageVersion[] = [];
+  const protectedDigests = new Set<string>();
+  for (const version of versions) {
+    const tags = version.metadata?.container?.tags ?? [];
+    if (tags.some((tag) => tag.startsWith("keep-"))) {
+      protectedDigests.add(version.name);
+    } else if (tags.length && ordinaryReleases.length < keep) {
+      ordinaryReleases.push(version);
+    }
+  }
+  if (ordinaryReleases.length < keep) return 0;
+  const cutoff = Date.parse(ordinaryReleases[keep - 1].created_at);
+  for (const version of ordinaryReleases) protectedDigests.add(version.name);
+  // Set iteration also visits new children, protecting nested indexes.
+  for (const digest of protectedDigests) {
+    for (const child of await manifests.children(digest)) protectedDigests.add(child);
+  }
   let deleted = 0;
   for (const version of versions) {
     if (protectedDigests.has(version.name) || Date.parse(version.created_at) >= cutoff) continue;

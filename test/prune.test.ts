@@ -45,6 +45,29 @@ it("keeps manifests referenced by a kept index and versions newer than the cutof
   expect(deleted.sort((a, b) => a - b)).toEqual([1, 2, 13]);
 });
 
+it("protects keep-tagged versions and their descendants outside the three release slots", async () => {
+  const frozen = version(1, 1, ["v1", "keep-esim2"]);
+  const nestedIndex = version(2, 2);
+  const attestation = version(3, 3);
+  const ordinaryOld = version(4, 4, ["v4", "not-keep-esim2"]);
+  const releases = [5, 6, 7].map((n) => version(n, n, [`v${n}`]));
+  const newestFrozen = version(8, 8, ["keep-preview"]);
+  const { fetcher, deleted } = github([
+    frozen, nestedIndex, attestation, ordinaryOld, ...releases, newestFrozen,
+  ]);
+  const references = new Map([
+    [frozen.name, [nestedIndex.name]],
+    [nestedIndex.name, [attestation.name]],
+  ]);
+  const count = await pruneVersions(
+    "ghcr.io/acme/app-api", 3, "token",
+    { children: async (digest) => references.get(digest) ?? [] },
+    fetcher,
+  );
+  expect(count).toBe(1);
+  expect(deleted).toEqual([ordinaryOld.id]);
+});
+
 it("deletes nothing while fewer than the kept number of releases exist", async () => {
   const { fetcher, deleted } = github([version(1, 1, ["v1"]), version(2, 0)]);
   expect(await pruneVersions("ghcr.io/acme/app", 3, "token", { children: async () => [] }, fetcher)).toBe(0);

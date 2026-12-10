@@ -27704,12 +27704,22 @@ async function pruneVersions(image, keep, token, manifests, fetcher) {
   const [, owner, name2] = match;
   const base = `${await packageScope(fetcher, token, owner)}/packages/container/${encodeURIComponent(name2)}`;
   const versions = (await listVersions(fetcher, token, base)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  const kept = versions.filter((v) => v.metadata?.container?.tags?.length).slice(0, keep);
-  if (kept.length < keep) return 0;
-  const cutoff = Date.parse(kept[kept.length - 1].created_at);
-  const protectedDigests = new Set(kept.map((v) => v.name));
-  for (const version2 of kept)
-    for (const child of await manifests.children(version2.name)) protectedDigests.add(child);
+  const ordinaryReleases = [];
+  const protectedDigests = /* @__PURE__ */ new Set();
+  for (const version2 of versions) {
+    const tags = version2.metadata?.container?.tags ?? [];
+    if (tags.some((tag) => tag.startsWith("keep-"))) {
+      protectedDigests.add(version2.name);
+    } else if (tags.length && ordinaryReleases.length < keep) {
+      ordinaryReleases.push(version2);
+    }
+  }
+  if (ordinaryReleases.length < keep) return 0;
+  const cutoff = Date.parse(ordinaryReleases[keep - 1].created_at);
+  for (const version2 of ordinaryReleases) protectedDigests.add(version2.name);
+  for (const digest of protectedDigests) {
+    for (const child of await manifests.children(digest)) protectedDigests.add(child);
+  }
   let deleted = 0;
   for (const version2 of versions) {
     if (protectedDigests.has(version2.name) || Date.parse(version2.created_at) >= cutoff) continue;
