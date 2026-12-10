@@ -28296,6 +28296,11 @@ async function readMetadata(record, token, deps) {
     throw failure(error2, "metadata");
   }
 }
+function updateTimeline(timeline, key, iso, mode) {
+  const current = timeline[key];
+  if (!current || (mode === "min" ? iso < current : iso > current))
+    timeline[key] = iso;
+}
 async function build(inputs, buildComponents, record, token, directory, deps, includeMetadata = false) {
   const clientDirectory = deps.buildkitClientDirectory ?? "/etc/buildkit-client";
   const endpointPath = (0, import_node_path3.join)(clientDirectory, "endpoint");
@@ -28307,7 +28312,11 @@ async function build(inputs, buildComponents, record, token, directory, deps, in
       throw new ActionError("invalid_buildkit_endpoint", "setup", `Cannot read BuildKit endpoint file at ${endpointPath}`);
   }
   const remote = endpoint !== void 0;
-  let driverArgs = ["--driver", "docker-container"];
+  let driverArgs = [
+    "--driver",
+    "docker-container",
+    ...buildComponents.length > 1 ? ["--bootstrap"] : []
+  ];
   if (remote) {
     if (!endpoint)
       throw new ActionError("invalid_buildkit_endpoint", "setup", `BuildKit endpoint file at ${endpointPath} must not be empty`);
@@ -28341,147 +28350,167 @@ async function build(inputs, buildComponents, record, token, directory, deps, in
       "--host",
       `reg=ghcr.io,user=${record.source.actor},pass=${token}`
     ];
-    for (const component of buildComponents) {
-      const image = imageName(
-        inputs.imagePrefix,
-        component.name,
-        inputs.components.length
-      );
-      const registry = new Registry(
-        image.slice("ghcr.io/".length),
-        record.source.actor,
-        token,
-        deps.fetch
-      );
-      const directoryOCI = (0, import_node_path3.join)(directory, `oci-${component.name}`);
-      const buildStart = deps.now();
-      const labels = {
-        "org.opencontainers.image.revision": record.source.revision,
-        "org.opencontainers.image.source": `https://github.com/${record.source.repository}`,
-        "org.opencontainers.image.version": record.version,
-        "org.opencontainers.image.created": buildStart.toISOString()
-      };
-      if (inputs.upstreamRevision)
-        labels[UPSTREAM_REVISION_LABEL] = inputs.upstreamRevision;
-      record.timeline.build_started ??= buildStart.toISOString();
-      let stats2 = { cache_hit_steps: 0, cache_miss_steps: 0 };
-      try {
-        deps.log(`Building ${component.name}`);
-        const buildSecrets = inputs.buildSecrets ?? [];
-        const secretOptions = buildSecretOptions(buildSecrets, process.env);
-        const args = [
-          "buildx",
-          "build",
-          "--builder",
-          builder,
-          "--platform",
-          inputs.platform,
-          "--file",
-          component.dockerfile,
-          "--output",
-          `type=oci,dest=${directoryOCI},tar=false`,
-          "--progress=rawjson",
-          "--provenance=false",
-          ...remote ? [] : [
-            "--cache-from",
-            `type=gha,scope=${inputs.app}-${component.name}`,
-            "--cache-to",
-            `type=gha,mode=max,scope=${inputs.app}-${component.name}`
-          ],
-          ...Object.entries(labels).flatMap(([k, v]) => [
-            "--label",
-            `${k}=${v}`
-          ]),
-          ...component.buildArgs.flatMap((arg) => ["--build-arg", arg]),
-          ...secretOptions.args,
-          ...component.target ? ["--target", component.target] : [],
-          component.context
-        ];
-        const output = await deps.exec("docker", args, {
-          phase: "build",
-          env: secretOptions.env,
-          suppressFailureDetail: buildSecrets.length > 0
-        });
-        stats2 = cacheStats(`${output.stdout}
+    const componentRecords = Array(buildComponents.length);
+    const settled = await Promise.allSettled(
+      buildComponents.map(async (component, index) => {
+        const image = imageName(
+          inputs.imagePrefix,
+          component.name,
+          inputs.components.length
+        );
+        const registry = new Registry(
+          image.slice("ghcr.io/".length),
+          record.source.actor,
+          token,
+          deps.fetch
+        );
+        const directoryOCI = (0, import_node_path3.join)(directory, `oci-${component.name}`);
+        const buildStart = deps.now();
+        const buildStartIso = buildStart.toISOString();
+        const labels = {
+          "org.opencontainers.image.revision": record.source.revision,
+          "org.opencontainers.image.source": `https://github.com/${record.source.repository}`,
+          "org.opencontainers.image.version": record.version,
+          "org.opencontainers.image.created": buildStartIso
+        };
+        if (inputs.upstreamRevision)
+          labels[UPSTREAM_REVISION_LABEL] = inputs.upstreamRevision;
+        updateTimeline(record.timeline, "build_started", buildStartIso, "min");
+        let stats2 = { cache_hit_steps: 0, cache_miss_steps: 0 };
+        let buildEndIso;
+        try {
+          deps.log(`Building ${component.name}`);
+          const buildSecrets = inputs.buildSecrets ?? [];
+          const secretOptions = buildSecretOptions(buildSecrets, process.env);
+          const args = [
+            "buildx",
+            "build",
+            "--builder",
+            builder,
+            "--platform",
+            inputs.platform,
+            "--file",
+            component.dockerfile,
+            "--output",
+            `type=oci,dest=${directoryOCI},tar=false`,
+            "--progress=rawjson",
+            "--provenance=false",
+            ...remote ? [] : [
+              "--cache-from",
+              `type=gha,scope=${inputs.app}-${component.name}`,
+              "--cache-to",
+              `type=gha,mode=max,scope=${inputs.app}-${component.name}`
+            ],
+            ...Object.entries(labels).flatMap(([k, v]) => [
+              "--label",
+              `${k}=${v}`
+            ]),
+            ...component.buildArgs.flatMap((arg) => ["--build-arg", arg]),
+            ...secretOptions.args,
+            ...component.target ? ["--target", component.target] : [],
+            component.context
+          ];
+          const output = await deps.exec("docker", args, {
+            phase: "build",
+            env: secretOptions.env,
+            suppressFailureDetail: buildSecrets.length > 0
+          });
+          stats2 = cacheStats(`${output.stdout}
 ${output.stderr}`);
-      } catch (error2) {
-        if (error2 instanceof ActionError && error2.detail && !inputs.buildSecrets?.length)
-          deps.log(
-            `::group::Build output for ${component.name} (last lines)
+        } catch (error2) {
+          if (error2 instanceof ActionError && error2.detail && !inputs.buildSecrets?.length)
+            deps.log(
+              `::group::Build output for ${component.name} (last lines)
 ${error2.detail}
 ::endgroup::`
-          );
-        throw failure(error2, "build");
-      } finally {
-        record.timeline.build_finished = deps.now().toISOString();
-      }
-      const buildSeconds = (Date.parse(record.timeline.build_finished) - buildStart.getTime()) / 1e3;
-      try {
-        const manifest = await readManifest(directoryOCI, inputs.platform);
-        const layerStats = await classifyLayers(
-          manifest.layers,
-          (digest) => registry.exists(digest)
-        );
-        await registry.assertNewTag(record.version);
-        const c = {
-          name: component.name,
-          image,
-          digest: "",
-          platform: inputs.platform,
-          ...layerStats,
-          ...stats2,
-          build_seconds: buildSeconds,
-          push_seconds: 0
-        };
-        record.components.push(c);
-        const pushStart = deps.now();
-        record.timeline.push_started ??= pushStart.toISOString();
-        deps.log(`Pushing ${component.name}`);
-        try {
-          await deps.exec(
-            regctl,
-            [
-              ...auth,
-              "image",
-              "copy",
-              `ocidir://${directoryOCI}`,
-              `${image}:${record.version}`
-            ],
-            { phase: "push" }
-          );
+            );
+          throw failure(error2, "build");
         } finally {
-          record.timeline.push_finished = deps.now().toISOString();
-          c.push_seconds = (Date.parse(record.timeline.push_finished) - pushStart.getTime()) / 1e3;
+          buildEndIso = deps.now().toISOString();
+          updateTimeline(record.timeline, "build_finished", buildEndIso, "max");
         }
-        const result = await deps.exec(
-          regctl,
-          [...auth, "image", "digest", `${image}:${record.version}`],
-          { phase: "push", timeoutMs: 6e4 }
+        const buildSeconds = Math.max(
+          0,
+          (Date.parse(buildEndIso) - buildStart.getTime()) / 1e3
         );
-        c.digest = result.stdout.trim();
-        if (!/^sha256:[a-f0-9]{64}$/.test(c.digest))
-          throw new ActionError(
-            "invalid_digest",
-            "push",
-            "GHCR returned an invalid digest"
+        try {
+          const manifest = await readManifest(directoryOCI, inputs.platform);
+          const layerStats = await classifyLayers(
+            manifest.layers,
+            (digest) => registry.exists(digest)
           );
-        const remote2 = await registry.manifest(c.digest, inputs.platform);
-        if (remote2.layers.length !== manifest.layers.length || remote2.layers.some(
-          (l, i) => l.digest !== manifest.layers[i].digest || l.size !== manifest.layers[i].size
-        ))
-          throw new ActionError(
-            "manifest_mismatch",
-            "push",
-            "Pushed layers differ from the exported image"
+          await registry.assertNewTag(record.version);
+          const c = {
+            name: component.name,
+            image,
+            digest: "",
+            platform: inputs.platform,
+            ...layerStats,
+            ...stats2,
+            build_seconds: buildSeconds,
+            push_seconds: 0
+          };
+          componentRecords[index] = c;
+          const pushStart = deps.now();
+          const pushStartIso = pushStart.toISOString();
+          updateTimeline(record.timeline, "push_started", pushStartIso, "min");
+          deps.log(`Pushing ${component.name}`);
+          let pushEndIso;
+          try {
+            await deps.exec(
+              regctl,
+              [
+                ...auth,
+                "image",
+                "copy",
+                `ocidir://${directoryOCI}`,
+                `${image}:${record.version}`
+              ],
+              { phase: "push" }
+            );
+          } finally {
+            pushEndIso = deps.now().toISOString();
+            updateTimeline(record.timeline, "push_finished", pushEndIso, "max");
+            c.push_seconds = Math.max(
+              0,
+              (Date.parse(pushEndIso) - pushStart.getTime()) / 1e3
+            );
+          }
+          const result = await deps.exec(
+            regctl,
+            [...auth, "image", "digest", `${image}:${record.version}`],
+            { phase: "push", timeoutMs: 6e4 }
           );
-        c.image_bytes = remote2.layers.reduce((sum, l) => sum + l.size, 0);
-        c.layers = remote2.layers.length;
-      } catch (error2) {
-        throw failure(error2, "push");
-      } finally {
-        await (0, import_promises4.rm)(directoryOCI, { recursive: true, force: true });
-      }
+          c.digest = result.stdout.trim();
+          if (!/^sha256:[a-f0-9]{64}$/.test(c.digest))
+            throw new ActionError(
+              "invalid_digest",
+              "push",
+              "GHCR returned an invalid digest"
+            );
+          const remoteManifest = await registry.manifest(c.digest, inputs.platform);
+          if (remoteManifest.layers.length !== manifest.layers.length || remoteManifest.layers.some(
+            (l, i) => l.digest !== manifest.layers[i].digest || l.size !== manifest.layers[i].size
+          ))
+            throw new ActionError(
+              "manifest_mismatch",
+              "push",
+              "Pushed layers differ from the exported image"
+            );
+          c.image_bytes = remoteManifest.layers.reduce((sum, l) => sum + l.size, 0);
+          c.layers = remoteManifest.layers.length;
+        } catch (error2) {
+          throw failure(error2, "push");
+        } finally {
+          await (0, import_promises4.rm)(directoryOCI, { recursive: true, force: true });
+        }
+      })
+    );
+    for (const entry of componentRecords) {
+      if (entry) record.components.push(entry);
     }
+    const rejected = settled.find((result) => result.status === "rejected");
+    if (rejected) throw rejected.reason;
   } finally {
     await deps.exec("docker", ["buildx", "rm", "--force", builder], {
       phase: "builder_cleanup",
@@ -28507,29 +28536,31 @@ async function submit(inputs, record, token, deps, incremental) {
     },
     incremental
   );
-  for (const component of record.components) {
-    try {
-      const registry = new Registry(
-        component.image.slice("ghcr.io/".length),
-        record.source.actor,
-        token,
-        deps.fetch
-      );
-      const deleted = await pruneVersions(
-        component.image,
-        keptReleases,
-        token,
-        registry,
-        deps.fetch
-      );
-      if (deleted)
-        deps.log(`Deleted ${deleted} old versions of ${component.image}`);
-    } catch (error2) {
-      deps.log(
-        `::warning::Could not delete old versions of ${component.image}: ${error2 instanceof Error ? error2.message : String(error2)}`
-      );
-    }
-  }
+  await Promise.all(
+    record.components.map(async (component) => {
+      try {
+        const registry = new Registry(
+          component.image.slice("ghcr.io/".length),
+          record.source.actor,
+          token,
+          deps.fetch
+        );
+        const deleted = await pruneVersions(
+          component.image,
+          keptReleases,
+          token,
+          registry,
+          deps.fetch
+        );
+        if (deleted)
+          deps.log(`Deleted ${deleted} old versions of ${component.image}`);
+      } catch (error2) {
+        deps.log(
+          `::warning::Could not delete old versions of ${component.image}: ${error2 instanceof Error ? error2.message : String(error2)}`
+        );
+      }
+    })
+  );
 }
 
 // src/process.ts

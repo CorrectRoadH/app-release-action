@@ -92,9 +92,11 @@ The action builds every component when either optional input is omitted, the dep
 
 ## Parallel builds
 
-The default `stage: release` runs the complete workflow in one job. For a release
-with independent component builds, pass the same complete component configuration
-to each stage and chain the following jobs in the same workflow run.
+The default `stage: release` runs the complete workflow in one job and builds and
+pushes multiple components concurrently against the configured BuildKit builder.
+For a release that also needs separate runners, per-component build secrets, or
+concurrent test jobs before deployment, pass the same complete component
+configuration to each stage and chain the following jobs in the same workflow run.
 
 1. `stage: plan` uses the release connection settings to run deployment preflight.
    It sets one version for the attempt and outputs `plan` plus `build-components`

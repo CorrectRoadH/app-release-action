@@ -92,7 +92,10 @@ it.each([
           ...(test.remote ? [
             "remote", "--driver-opt",
             `cacert=${tlsFiles[0]},cert=${tlsFiles[1]},key=${tlsFiles[2]}`, endpoint,
-          ] : ["docker-container"]),
+          ] : [
+            "docker-container",
+            ...(!test.matrix && updated.length > 1 ? ["--bootstrap"] : []),
+          ]),
         ]);
       }
       if (args[1] === "rm") removedBuilders.push([command, ...args]);
@@ -237,7 +240,7 @@ it.each([
     if (test.conflict) expect(failed).toHaveBeenCalledWith(expect.stringContaining("base_changed"));
     else expect(failed).not.toHaveBeenCalled();
     expect(built).toEqual(updated.map((name) => `${name}/Dockerfile`));
-    expect(pushed).toEqual(updated.map((name) => `${prefix}-${name}:${version}`));
+    expect([...pushed].sort()).toEqual(updated.map((name) => `${prefix}-${name}:${version}`).sort());
     expect(JSON.parse(outputs.get("digests")!)).toEqual(
       Object.fromEntries(updated.map((name) => [name, digest])),
     );
